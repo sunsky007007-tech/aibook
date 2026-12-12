@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · 朗读</title>
+<style>
+  :root {
+    --paper: #f6f1e7; --ink: #241c14; --muted: #6d6256; --line: #e4d8c6;
+    --panel: #2a241e; --panel-ink: #f6efe4; --hi: #ffe7a3; --hi-edge: #e28a1a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Songti SC", sans-serif; color: var(--ink); background: var(--paper); }
+  .layout { display: flex; height: 100%; min-height: 0; }
+  .player { width: 340px; flex: none; background: var(--panel); color: var(--panel-ink); padding: 22px 18px 16px; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+  .player h1 { font-size: 18px; line-height: 1.45; margin: 0; font-weight: 650; }
+  .meta { color: #cbbba6; font-size: 13px; line-height: 1.55; margin: 0; }
+  audio { width: 100%; margin-top: 4px; }
+  .chapter { font-size: 14px; line-height: 1.5; background: #3a322a; border-radius: 10px; padding: 10px 12px; min-height: 3.2em; }
+  .chapter span { display: block; color: #cbbba6; font-size: 12px; margin-bottom: 4px; }
+  .row { display: flex; gap: 8px; }
+  button, select { font-family: inherit; font-size: 14px; border: 0; border-radius: 8px; padding: 8px 10px; background: #3f362e; color: var(--panel-ink); cursor: pointer; }
+  button:hover, select:hover { background: #51473d; }
+  select { width: 100%; }
+  .status { font-variant-numeric: tabular-nums; color: #cbbba6; font-size: 13px; }
+  .text { flex: 1; min-width: 0; overflow: auto; padding: 28px 8vw 80px; }
+  .seg { padding: 9px 14px; margin: 3px 0; border-radius: 10px; border-left: 4px solid transparent; cursor: pointer; line-height: 1.75; font-size: 17px; white-space: pre-wrap; word-break: break-word; }
+  .seg:hover { background: rgba(255, 244, 214, 0.7); }
+  .seg.active { background: var(--hi); border-left-color: var(--hi-edge); }
+  .seg .mark { display: none; margin-left: 8px; font-size: 12px; color: #8a4e08; vertical-align: middle; }
+  .seg.active .mark { display: inline; }
+  .seg.h1 { font-size: 26px; font-weight: 700; line-height: 1.4; margin-top: 28px; }
+  .seg.h2 { font-size: 21px; font-weight: 700; line-height: 1.45; margin-top: 22px; }
+  .seg.h3 { font-size: 18px; font-weight: 650; margin-top: 16px; }
+  .seg.code, .seg.table { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.55; background: #fffdf8; border: 1px solid var(--line); }
+  .seg.fig { color: var(--muted); font-size: 14px; }
+  .fig-img { display: block; width: 100%; max-width: 920px; height: auto; margin: 10px 0 2px; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
+  .hint { color: #a89886; font-size: 12px; line-height: 1.5; margin-top: auto; }
+  @media (max-width: 860px) {
+    .layout { flex-direction: column; }
+    .player { width: auto; max-height: 46vh; }
+    .text { padding: 16px 16px 48px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="player">
+    <h1>__TITLE__</h1>
+    <p class="meta">__META__<br>点某一段，从那段开头接着听。暂停后，高亮停在刚读到的地方。</p>
+    <audio id="audio" controls preload="metadata" src="朗读.m4a"></audio>
+    <div class="chapter"><span>当前章节</span><div id="chapter">尚未开始</div></div>
+    <div class="status" id="status">准备就绪</div>
+    <div class="row">
+      <button type="button" id="prev">上一段</button>
+      <button type="button" id="next">下一段</button>
+      <button type="button" id="back">回到当前</button>
+    </div>
+    <label class="meta" for="jump">跳转到章节</label>
+    <select id="jump"></select>
+    <p class="hint">文字是读本原文。公式和代码在音频里用口语念出，高亮仍对应该段原文。</p>
+  </aside>
+  <main class="text" id="text"></main>
+</div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(function () {
+  var data = JSON.parse(document.getElementById("data").textContent);
+  var segments = data.segments;
+  var audio = document.getElementById("audio");
+  var text = document.getElementById("text");
+  var status = document.getElementById("status");
+  var chapter = document.getElementById("chapter");
+  var jump = document.getElementById("jump");
+  var nodes = [];
+  var current = -1;
+  var engaged = false;
+  function fmt(t) {
+    if (!isFinite(t) || t < 0) t = 0;
+    var s = Math.floor(t), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    function z(n) { return (n < 10 ? "0" : "") + n; }
+    return h > 0 ? h + ":" + z(m) + ":" + z(sec) : z(m) + ":" + z(sec);
+  }
+  function headingOf(i) {
+    for (var j = i; j >= 0; j--) {
+      var k = segments[j].kind;
+      if (k === "h1" || k === "h2" || k === "h3") return segments[j].text;
+    }
+    return data.title;
+  }
+  segments.forEach(function (seg, i) {
+    var el = document.createElement("div");
+    el.className = "seg " + seg.kind;
+    var body = document.createElement("span");
+    body.textContent = seg.text;
+    var mark = document.createElement("span");
+    mark.className = "mark";
+    el.appendChild(body);
+    el.appendChild(mark);
+    var figRe = /【图】路径：([^\n]+?\.(?:png|jpe?g|gif|webp))/gi;
+    var figMatch;
+    while ((figMatch = figRe.exec(seg.text))) {
+      var rel = figMatch[1].replace(/[`<>]/g, "").trim();
+      var img = document.createElement("img");
+      img.className = "fig-img";
+      img.alt = rel.split("/").pop();
+      img.loading = "lazy";
+      img.src = "../" + rel.split("/").map(encodeURIComponent).join("/");
+      el.appendChild(img);
+    }
+    el.addEventListener("click", function () { playAt(i); });
+    text.appendChild(el);
+    nodes.push(el);
+    if (seg.kind === "h1" || seg.kind === "h2") {
+      var opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = (seg.kind === "h2" ? "　" : "") + seg.text.replace(/\s+/g, " ").slice(0, 42);
+      jump.appendChild(opt);
+    }
+  });
+  function indexAt(t) {
+    var lo = 0, hi = segments.length - 1, ans = 0;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (segments[mid].start <= t + 0.04) { ans = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return ans;
+  }
+  function badge() { return audio.paused ? "停在这里" : "正在读"; }
+  function activate(i, scroll) {
+    if (i < 0 || i >= segments.length) return;
+    if (i !== current) {
+      if (current >= 0) {
+        nodes[current].classList.remove("active");
+        nodes[current].querySelector(".mark").textContent = "";
+      }
+      current = i;
+      nodes[i].classList.add("active");
+    }
+    if (scroll) nodes[i].scrollIntoView({ block: "center", behavior: "smooth" });
+    nodes[i].querySelector(".mark").textContent = badge();
+    chapter.textContent = headingOf(i);
+    var total = audio.duration || data.duration || 0;
+    status.textContent = "第 " + (i + 1) + " / " + segments.length + " 段 · " + fmt(audio.currentTime) + " / " + fmt(total);
+  }
+  function playAt(i) {
+    engaged = true;
+    var t = segments[i].start;
+    activate(i, true);
+    var go = function () {
+      audio.currentTime = t;
+      var p = audio.play();
+      if (p && p.catch) p.catch(function () {});
+    };
+    if (audio.readyState >= 1) go();
+    else audio.addEventListener("loadedmetadata", go, { once: true });
+  }
+  audio.addEventListener("play", function () { engaged = true; activate(indexAt(audio.currentTime), true); });
+  audio.addEventListener("pause", function () { if (current >= 0) nodes[current].querySelector(".mark").textContent = "停在这里"; });
+  audio.addEventListener("timeupdate", function () {
+    if (!engaged) return;
+    var i = indexAt(audio.currentTime);
+    activate(i, !audio.paused && i !== current);
+  });
+  audio.addEventListener("seeked", function () {
+    if (!engaged && audio.currentTime > 0.05) engaged = true;
+    if (!engaged) return;
+    activate(indexAt(audio.currentTime), true);
+  });
+  audio.addEventListener("ended", function () {
+    engaged = true;
+    activate(segments.length - 1, true);
+    nodes[current].querySelector(".mark").textContent = "停在这里";
+  });
+  document.getElementById("prev").addEventListener("click", function () { playAt(current < 0 ? 0 : Math.max(0, current - 1)); });
+  document.getElementById("next").addEventListener("click", function () { playAt(current < 0 ? 0 : Math.min(segments.length - 1, current + 1)); });
+  document.getElementById("back").addEventListener("click", function () { if (current >= 0) nodes[current].scrollIntoView({ block: "center", behavior: "smooth" }); });
+  jump.addEventListener("change", function () { playAt(parseInt(jump.value, 10)); });
+})();
+</script>
+</body>
+</html>
